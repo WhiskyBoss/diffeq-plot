@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>微分方程繪圖 · 相位圖與混沌</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#0b1020;color:#e8ecf8;line-height:1.55}
+header{padding:20px 16px 6px;max-width:980px;margin:auto}h1{margin:0;font-size:1.6rem}.sub{color:#9fb0d8}
+main{max-width:980px;margin:auto;padding:12px 16px 32px}
+.card{background:#151c36;border:1px solid #2a3766;border-radius:14px;padding:16px;margin:14px 0}
+.tabs{display:flex;flex-wrap:wrap;gap:8px}
+button,select,input{font:inherit}
+button{background:#24305c;color:#e8ecf8;border:1px solid #3c4c8c;border-radius:999px;padding:8px 14px;cursor:pointer}
+button.on{background:#f5b942;color:#1a1400;border-color:#f5b942;font-weight:700}
+canvas{width:100%;height:auto;display:block;background:#0a0f22;border:1px solid #2a3766;border-radius:10px;touch-action:manipulation}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px 18px;margin-top:10px}
+label{font-size:.9rem;color:#c4cfe9;display:block}label b{color:#f5b942}
+input[type=range]{width:100%;accent-color:#f5b942}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}
+.stat{background:#0e1530;border-radius:10px;padding:10px 12px}.stat b{color:#7ee2a8;font-size:1.05rem}
+small,.note{color:#9fb0d8}footer{max-width:980px;margin:auto;padding:0 16px 36px;color:#8b98bd;font-size:.85rem}
+code{background:#0e1530;padding:1px 6px;border-radius:6px}
+</style>
+</head>
+<body>
+<header><h1>🌀 微分方程繪圖</h1><p class="sub">常微分方程（ODE）相位圖實驗室：RK4 數值積分、向量場、平衡點與 Lorenz 混沌。點一下畫布任意位置，就從該點長出一條新軌跡。</p></header>
+<main>
+<section class="card">
+<div class="tabs" id="tabs" role="tablist"></div>
+<p id="sysDesc" class="note"></p>
+<p><code id="sysEq"></code></p>
+<canvas id="cv" width="880" height="620" aria-label="相位圖畫布，點擊可新增軌跡"></canvas>
+<p class="note">👆 點擊／輕觸畫布：在該初始條件種下一條軌跡（最多保留 24 條）。箭頭為向量場，圓點為平衡點（equilibrium）。</p>
+<div class="grid" id="sliders"></div>
+<div class="row">
+<label style="flex:1;min-width:180px">積分步數 <b id="stepsVal">4000</b><input type="range" id="steps" min="500" max="12000" step="500" value="4000"></label>
+<label><input type="checkbox" id="showField" checked> 顯示向量場</label>
+<button id="reseed">🎲 隨機種子</button>
+<button id="clear">🧹 清除軌跡</button>
+</div>
+</section>
+<section class="card"><h2>⚖️ 平衡點與穩定性</h2><div id="eqInfo"></div>
+<div class="grid" id="stats"></div></section>
+<section class="card"><h2>📖 怎麼看相位圖？</h2>
+<p>相位圖把「狀態」畫成平面上的一個點：橫軸與縱軸各是一個狀態變數。微分方程告訴每個點「下一步往哪走、多快」，這就是向量場箭頭；沿著箭頭走出的曲線就是軌跡（解）。閉合曲線代表週期運動；螺旋向內代表趨於穩定平衡；Lorenz 系統的軌跡永不重複、對初始條件極端敏感——這就是混沌與「蝴蝶效應」。</p>
+<p class="note">數值方法：四階 Runge–Kutta（RK4），每步以四次斜率取樣加權，誤差 O(dt⁴)，遠比歐拉法準確。步長 dt 依系統自動選定。</p>
+</section>
+</main>
+<footer>免責聲明：本頁為教育用途的互動示範，模型為簡化教學模型（例如捕食者–獵物模型未含環境承載量），數值積分亦有誤差；不構成任何工程、科學研究或決策依據。所有計算皆在本機瀏覽器完成。</footer>
+<script>
+"use strict";
+const SYSTEMS={
+predprey:{name:"🦊 捕食者–獵物",desc:"Lotka–Volterra 模型：獵物 x 指數成長、被捕食而減少；捕食者 y 靠捕食成長、自然死亡。軌跡是閉合曲線，兩族群此消彼長、週期震盪。",
+eq:"dx/dt = αx − βxy；dy/dt = δxy − γy",axes:["獵物 x","捕食者 y"],view:{xmin:0,xmax:60,ymin:0,ymax:40},dt:0.01,dim:2,
+params:{alpha:{label:"α 獵物成長率",min:0.1,max:2,step:0.05,val:1.1},beta:{label:"β 捕食率",min:0.01,max:0.2,step:0.005,val:0.05},gamma:{label:"γ 捕食者死亡率",min:0.1,max:2,step:0.05,val:0.8},delta:{label:"δ 轉換效率",min:0.01,max:0.2,step:0.005,val:0.04}},
+deriv:(s,p)=>[p.alpha*s[0]-p.beta*s[0]*s[1],p.delta*s[0]*s[1]-p.gamma*s[1]],
+seeds:[[12,8],[25,18],[6,20]]},
+pendulum:{name:"🕰️ 單擺",desc:"非線性單擺：θ 為擺角、ω 為角速度。無阻尼時小角度近似簡諧運動；能量夠高時擺錘會整圈翻轉（相位圖上下穿越的曲線）。加阻尼後螺旋收斂到最低點。",
+eq:"dθ/dt = ω；dω/dt = −(g/L)sinθ − cω",axes:["角度 θ (rad)","角速度 ω"],view:{xmin:-3.6,xmax:3.6,ymin:-4,ymax:4},dt:0.01,dim:2,
+params:{k:{label:"g/L 重力參數",min:1,max:20,step:0.5,val:9.8},c:{label:"c 阻尼係數",min:0,max:1,step:0.02,val:0.08}},
+deriv:(s,p)=>[s[1],-p.k*Math.sin(s[0])-p.c*s[1]],
+seeds:[[1.2,0],[2.6,0],[0,3.4]]},
+vanderpol:{name:"〰️ Van der Pol 振盪器",desc:"自激振盪的經典模型（早期真空管電路、神經與心跳模型）。不論從哪出發，軌跡都被吸到同一條閉合曲線——極限環（limit cycle）。μ 越大，波形越接近「放鬆振盪」的方波。",
+eq:"dx/dt = y；dy/dt = μ(1−x²)y − x",axes:["x","y"],view:{xmin:-3.2,xmax:3.2,ymin:-4.5,ymax:4.5},dt:0.008,dim:2,
+params:{mu:{label:"μ 非線性強度",min:0.1,max:4,step:0.1,val:1.2}},
+deriv:(s,p)=>[s[1],p.mu*(1-s[0]*s[0])*s[1]-s[0]],
+seeds:[[0.2,0],[2.8,2.5],[-1,-3]]},
+lorenz:{name:"🦋 Lorenz 混沌",desc:"1963 年 Lorenz 的大氣對流簡化模型，混沌理論的起點。此處畫 x–z 投影：軌跡在兩個「翅膀」間不規則跳換，永不重複。兩條幾乎重合的初始軌跡很快分道揚鑣（敏感依賴初始條件）。ρ<1 時原點穩定；ρ≳24.74 後出現奇異吸引子。",
+eq:"dx/dt = σ(y−x)；dy/dt = x(ρ−z)−y；dz/dt = xy−βz",axes:["x","z"],view:{xmin:-28,xmax:28,ymin:0,ymax:55},dt:0.005,dim:3,
+params:{sigma:{label:"σ Prandtl 數",min:2,max:20,step:0.5,val:10},rho:{label:"ρ Rayleigh 數",min:0,max:60,step:0.5,val:28},beta:{label:"β 幾何參數",min:0.5,max:5,step:0.1,val:2.667}},
+deriv:(s,p)=>[p.sigma*(s[1]-s[0]),s[0]*(p.rho-s[2])-s[1],s[0]*s[1]-p.beta*s[2]],
+seeds:[[1,1,20],[1.01,1,20],[-8,7,27]]},
+linear:{name:"📐 線性系統",desc:"二維線性系統 dx/dt = Ax。調整矩陣四個元素，觀察特徵值如何決定節點、鞍點、焦點或中心。平衡點在原點（det A ≠ 0 時）。",
+eq:"dx/dt = a·x + b·y；dy/dt = c·x + d·y",axes:["x","y"],view:{xmin:-4,xmax:4,ymin:-4,ymax:4},dt:0.01,dim:2,
+params:{a:{label:"a",min:-3,max:3,step:0.1,val:-0.4},b:{label:"b",min:-3,max:3,step:0.1,val:-1.5},c:{label:"c",min:-3,max:3,step:0.1,val:1.5},d:{label:"d",min:-3,max:3,step:0.1,val:-0.4}},
+deriv:(s,p)=>[p.a*s[0]+p.b*s[1],p.c*s[0]+p.d*s[1]],
+seeds:[[2.5,0],[0,3],[-3,-2]]}
+};
+const COLORS=["#f5b942","#7ee2a8","#6ec3ff","#ff8fb2","#c39bff","#ffd166","#4de3c2","#ff9f68"];
+let cur="predprey",params={},trajs=[];
+function defaultParams(id){const o={};for(const k in SYSTEMS[id].params)o[k]=SYSTEMS[id].params[k].val;return o;}
+function rk4Step(deriv,s,p,dt){
+ const k1=deriv(s,p);
+ const s2=s.map((v,i)=>v+dt/2*k1[i]),k2=deriv(s2,p);
+ const s3=s.map((v,i)=>v+dt/2*k2[i]),k3=deriv(s3,p);
+ const s4=s.map((v,i)=>v+dt*k3[i]),k4=deriv(s4,p);
+ return s.map((v,i)=>v+dt/6*(k1[i]+2*k2[i]+2*k3[i]+k4[i]));
+}
+function integrate(id,init,p,dt,steps){
+ const sys=SYSTEMS[id];p=p||defaultParams(id);dt=dt||sys.dt;steps=steps||4000;
+ let s=init.slice();const out=[s.slice()];
+ for(let i=0;i<steps;i++){s=rk4Step(sys.deriv,s,p,dt);
+   if(!s.every(Number.isFinite)||Math.abs(s[0])>1e6)break;
+   out.push(s.slice());}
+ return out;
+}
+function linearEigen(p){
+ const tr=p.a+p.d,det=p.a*p.d-p.b*p.c,disc=tr*tr-4*det;
+ if(disc>=0){const r=Math.sqrt(disc);return{trace:tr,det,disc,values:[(tr+r)/2,(tr-r)/2],complex:false};}
+ return{trace:tr,det,disc,values:[{re:tr/2,im:Math.sqrt(-disc)/2},{re:tr/2,im:-Math.sqrt(-disc)/2}],complex:true};
+}
+function classifyLinear(p){
+ const e=linearEigen(p);
+ if(Math.abs(e.det)<1e-12)return"退化（det A = 0，平衡點不唯一）";
+ if(e.det<0)return"鞍點（saddle，不穩定）";
+ if(e.complex){if(Math.abs(e.trace)<1e-9)return"中心（center，週期軌道）";
+   return e.trace<0?"穩定焦點（stable spiral）":"不穩定焦點（unstable spiral）";}
+ if(e.trace<0)return"穩定節點（stable node）";
+ if(e.trace>0)return"不穩定節點（unstable node）";
+ return"退化節點";
+}
+function equilibria(id,p){
+ p=p||defaultParams(id);
+ if(id==="predprey")return[{point:[0,0],type:"鞍點（滅絕平衡）"},{point:[p.gamma/p.delta,p.alpha/p.beta],type:"中心（中性穩定，閉合軌道環繞）"}];
+ if(id==="pendulum")return[{point:[0,0],type:p.c>0?"穩定焦點（最低點，阻尼收斂）":"中心（最低點，無阻尼）"},{point:[Math.PI,0],type:"鞍點（最高點，不穩定）"},{point:[-Math.PI,0],type:"鞍點（最高點，不穩定）"}];
+ if(id==="vanderpol")return[{point:[0,0],type:"不穩定焦點（軌跡被吸往極限環）"}];
+ if(id==="lorenz"){const r=[{point:[0,0,0],type:p.rho<1?"穩定（ρ<1）":"鞍點（ρ>1 後失穩）"}];
+   if(p.rho>1){const s=Math.sqrt(p.beta*(p.rho-1));
+     r.push({point:[s,s,p.rho-1],type:"C+ 平衡點"+(p.rho>24.74?"（已失穩，奇異吸引子）":"")});
+     r.push({point:[-s,-s,p.rho-1],type:"C− 平衡點"+(p.rho>24.74?"（已失穩，奇異吸引子）":"")});}
+   return r;}
+ if(id==="linear")return[{point:[0,0],type:classifyLinear(p)}];
+ return[];
+}
+// ---- UI ----
+const $=id=>document.getElementById(id);
+const cv=$("cv");let ctx=null;try{ctx=cv.getContext("2d");}catch(e){ctx=null;}
+function toPx(x,y){const v=SYSTEMS[cur].view;return[(x-v.xmin)/(v.xmax-v.xmin)*cv.width,cv.height-(y-v.ymin)/(v.ymax-v.ymin)*cv.height];}
+function toData(px,py){const v=SYSTEMS[cur].view;return[v.xmin+px/cv.width*(v.xmax-v.xmin),v.ymin+(cv.height-py)/cv.height*(v.ymax-v.ymin)];}
+function proj(s){return cur==="lorenz"?[s[0],s[2]]:[s[0],s[1]];}
+function draw(){
+ if(!ctx)return;const sys=SYSTEMS[cur],v=sys.view;
+ ctx.clearRect(0,0,cv.width,cv.height);
+ ctx.strokeStyle="#1d2749";ctx.lineWidth=1;
+ for(let i=0;i<=8;i++){const x=v.xmin+(v.xmax-v.xmin)*i/8,y=v.ymin+(v.ymax-v.ymin)*i/8;
+   let a=toPx(x,v.ymin),b=toPx(x,v.ymax);ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();
+   a=toPx(v.xmin,y);b=toPx(v.xmax,y);ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();}
+ // axes through origin if visible
+ ctx.strokeStyle="#3c4c8c";
+ if(v.xmin<0&&v.xmax>0){const a=toPx(0,v.ymin),b=toPx(0,v.ymax);ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();}
+ if(v.ymin<0&&v.ymax>0){const a=toPx(v.xmin,0),b=toPx(v.xmax,0);ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();}
+ if($("showField").checked&&sys.dim===2){
+   ctx.strokeStyle="rgba(110,140,220,.55)";ctx.fillStyle="rgba(110,140,220,.55)";ctx.lineWidth=1;
+   const NX=22,NY=16;
+   for(let i=0;i<=NX;i++)for(let j=0;j<=NY;j++){
+     const x=v.xmin+(v.xmax-v.xmin)*i/NX,y=v.ymin+(v.ymax-v.ymin)*j/NY;
+     const d=sys.deriv([x,y],params),m=Math.hypot(d[0],d[1]);if(m<1e-9)continue;
+     const L=13,ux=d[0]/m,uy=d[1]/m,[px,py]=toPx(x,y);
+     const ex=px+ux*L,ey=py-uy*L;
+     ctx.beginPath();ctx.moveTo(px-ux*L/2,py+uy*L/2);ctx.lineTo(ex,ey);ctx.stroke();
+     ctx.beginPath();ctx.moveTo(ex,ey);
+     ctx.lineTo(ex-ux*5-uy*3,ey+uy*5-ux*3);ctx.lineTo(ex-ux*5+uy*3,ey+uy*5+ux*3);
+     ctx.closePath();ctx.fill();
+   }
+ }
+ trajs.forEach((t,ti)=>{
+   ctx.strokeStyle=COLORS[ti%COLORS.length];ctx.lineWidth=1.8;ctx.beginPath();
+   t.pts.forEach((s,i)=>{const[px,py]=toPx(...proj(s));i?ctx.lineTo(px,py):ctx.moveTo(px,py);});
+   ctx.stroke();
+   const[px,py]=toPx(...proj(t.pts[0]));
+   ctx.fillStyle=COLORS[ti%COLORS.length];ctx.beginPath();ctx.arc(px,py,4,0,7);ctx.fill();
+ });
+ equilibria(cur,params).forEach(e=>{
+   const[px,py]=toPx(...proj(e.point));
+   ctx.fillStyle="#fff";ctx.strokeStyle="#f5b942";ctx.lineWidth=2;
+   ctx.beginPath();ctx.arc(px,py,5,0,7);ctx.fill();ctx.stroke();
+ });
+ ctx.fillStyle="#9fb0d8";ctx.font="15px system-ui";
+ ctx.fillText(sys.axes[0]+" →",cv.width-110,cv.height-12);
+ ctx.fillText("↑ "+sys.axes[1],10,20);
+}
+function refresh(){
+ const sys=SYSTEMS[cur];
+ $("sysDesc").textContent=sys.desc;$("sysEq").textContent=sys.eq;
+ const steps=+$("steps").value;$("stepsVal").textContent=steps;
+ trajs=trajs.map(t=>({init:t.init,pts:integrate(cur,t.init,params,sys.dt,steps)}));
+ draw();
+ const eqs=equilibria(cur,params);
+ $("eqInfo").innerHTML=eqs.map(e=>`<p>● 平衡點 <b>(${e.point.map(v=>v.toFixed(3)).join(", ")})</b> — ${e.type}</p>`).join("");
+ let extra="";
+ if(cur==="linear"){const e=linearEigen(params);
+   const fmt=v=>typeof v==="number"?v.toFixed(3):v.re.toFixed(3)+(v.im>=0?"+":"")+v.im.toFixed(3)+"i";
+   extra=`<div class="stat">跡 trace<br><b>${e.trace.toFixed(3)}</b></div><div class="stat">行列式 det<br><b>${e.det.toFixed(3)}</b></div><div class="stat">特徵值 λ₁, λ₂<br><b>${e.values.map(fmt).join(" , ")}</b></div>`;}
+ if(cur==="lorenz")extra=`<div class="stat">狀態<br><b>${params.rho>24.74?"混沌（奇異吸引子）":params.rho>1?"趨向 C± 平衡":"趨向原點"}</b></div>`;
+ $("stats").innerHTML=`<div class="stat">軌跡數<br><b>${trajs.length}</b></div><div class="stat">積分方法<br><b>RK4，dt=${sys.dt}</b></div><div class="stat">總時間<br><b>${(sys.dt*steps).toFixed(1)}</b></div>`+extra;
+ document.querySelectorAll("#tabs button").forEach(b=>b.classList.toggle("on",b.dataset.id===cur));
+}
+function buildSliders(){
+ const box=$("sliders");box.innerHTML="";
+ for(const k in SYSTEMS[cur].params){const s=SYSTEMS[cur].params[k];
+   const lab=document.createElement("label");
+   lab.innerHTML=`${s.label} <b>${params[k]}</b>`;
+   const inp=document.createElement("input");
+   inp.type="range";inp.min=s.min;inp.max=s.max;inp.step=s.step;inp.value=params[k];inp.dataset.k=k;
+   inp.addEventListener("input",()=>{params[k]=+inp.value;lab.querySelector("b").textContent=inp.value;refresh();});
+   lab.appendChild(inp);box.appendChild(lab);}
+}
+function setSystem(id){
+ cur=id;params=defaultParams(id);
+ trajs=SYSTEMS[id].seeds.map(s=>({init:s.slice(),pts:[]}));
+ buildSliders();refresh();
+}
+function seed(x,y){
+ const init=cur==="lorenz"?[x,1,y]:[x,y];
+ trajs.push({init,pts:[]});if(trajs.length>24)trajs.shift();
+ refresh();return init;
+}
+Object.keys(SYSTEMS).forEach(id=>{
+ const b=document.createElement("button");b.textContent=SYSTEMS[id].name;b.dataset.id=id;
+ b.addEventListener("click",()=>setSystem(id));$("tabs").appendChild(b);
+});
+cv.addEventListener("click",ev=>{
+ const r=cv.getBoundingClientRect();
+ const px=(ev.clientX-r.left)*cv.width/r.width,py=(ev.clientY-r.top)*cv.height/r.height;
+ const[x,y]=toData(px,py);seed(x,y);
+});
+$("steps").addEventListener("input",refresh);
+$("showField").addEventListener("change",draw);
+$("clear").addEventListener("click",()=>{trajs=[];refresh();});
+$("reseed").addEventListener("click",()=>{const v=SYSTEMS[cur].view;
+ seed(v.xmin+Math.random()*(v.xmax-v.xmin),v.ymin+Math.random()*(v.ymax-v.ymin));});
+setSystem("predprey");
+window.__app={SYSTEMS,rk4Step,integrate,equilibria,linearEigen,classifyLinear,defaultParams,
+ setSystem,seed,getState:()=>({cur,params:{...params},trajCount:trajs.length,trajs})};
+</script>
+</body>
+</html>
